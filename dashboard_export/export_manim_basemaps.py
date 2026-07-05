@@ -12,121 +12,144 @@ avm_layout.json.
 import json
 from pathlib import Path
 
-import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import contextily as cx
 from pyproj import Transformer
 
-D = Path("/home/apatshe/personal/manim/scenes/data")
-T = Transformer.from_crs(4326, 3857, always_xy=True)
-SRC = cx.providers.CartoDB.Voyager  # roads + place/street labels
-MAXW, MAXH = 10.0, 5.6              # frame box the map fits into (centred at ORIGIN)
+OUT_DIR = Path("/home/apatshe/personal/manim/scenes/data")
+WGS84_TO_WEBMERCATOR = Transformer.from_crs(4326, 3857, always_xy=True)
+BASEMAP_PROVIDER = cx.providers.CartoDB.Voyager  # roads + place/street labels
+FRAME_WIDTH, FRAME_HEIGHT = 10.0, 5.6  # frame box the map fits into (centred at ORIGIN)
+ZOOM_ASPECT_RATIO = FRAME_WIDTH / FRAME_HEIGHT
+
+WIDE_ZOOM_LEVEL = 12
+WIDE_MARGIN_FRACTION = 0.04
+TIGHT_ZOOM_MARGIN_FRACTION = 0.15  # Part 4 comparables, unchanged framing
+TIGHT_ZOOM_LEVEL = 17
+WIDE_CONTEXT_MARGIN_FRACTION = 1.10  # Part 5 map beat: streets/footprints stay visible
+WIDE_CONTEXT_ZOOM_LEVEL = 18
 
 
-def to3857(lon, lat):
-    x, y = T.transform(lon, lat)
-    return x, y
+def to_web_mercator(lon: float, lat: float) -> tuple:
+    return WGS84_TO_WEBMERCATOR.transform(lon, lat)
 
 
-def fetch(w, s, e, n, zoom):
-    img, ext = cx.bounds2img(w, s, e, n, zoom=zoom, source=SRC, ll=False)  # ext = (W,E,S,N)
-    return img, ext
+def fetch_basemap_image(west: float, south: float, east: float, north: float, zoom: int):
+    """Returns (image, extent) with extent = (west, east, south, north)."""
+    return cx.bounds2img(west, south, east, north, zoom=zoom, source=BASEMAP_PROVIDER, ll=False)
 
 
-def layout(ext):
-    W, E, S, N = ext
-    cx_, cy_ = (W + E) / 2, (S + N) / 2
-    bw, bh = E - W, N - S
-    sc = min(MAXW / bw, MAXH / bh)
-    proj = lambda x, y: [round((x - cx_) * sc, 4), round((y - cy_) * sc, 4)]
-    return proj, round(bw * sc, 4), round(bh * sc, 4)
+def compute_frame_layout(extent: tuple):
+    """Maps web-mercator (x, y) to Manim frame coords centred at ORIGIN, scaled
+    to fit within (FRAME_WIDTH, FRAME_HEIGHT). Returns (to_frame_coords, frame_width, frame_height)."""
+    west, east, south, north = extent
+    center_x, center_y = (west + east) / 2, (south + north) / 2
+    bounds_width, bounds_height = east - west, north - south
+    scale = min(FRAME_WIDTH / bounds_width, FRAME_HEIGHT / bounds_height)
+
+    def to_frame_coords(x, y):
+        return [round((x - center_x) * scale, 4), round((y - center_y) * scale, 4)]
+
+    return to_frame_coords, round(bounds_width * scale, 4), round(bounds_height * scale, 4)
 
 
-pts = json.loads((D / "avm_points.json").read_text())["points"]
-cl = json.loads((D / "avm_cluster.json").read_text())
-xs, ys = zip(*[to3857(p[0], p[1]) for p in pts])
+def build_wide_layout(points: list) -> dict:
+    """All cleaned sales over an Asker-wide basemap."""
+    x_coords, y_coords = zip(*[to_web_mercator(point[0], point[1]) for point in points])
+    margin_x = WIDE_MARGIN_FRACTION * (max(x_coords) - min(x_coords))
+    margin_y = WIDE_MARGIN_FRACTION * (max(y_coords) - min(y_coords))
 
-# ---- WIDE ----
-mx = 0.04 * (max(xs) - min(xs))
-my = 0.04 * (max(ys) - min(ys))
-img_w, ext_w = fetch(min(xs) - mx, min(ys) - my, max(xs) + mx, max(ys) + my, zoom=12)
-plt.imsave(D / "asker_basemap_wide.png", img_w)
-proj_w, ww, hw = layout(ext_w)
-wide = {
-    "image": "asker_basemap_wide.png", "width": ww, "height": hw,
-    "points": [proj_w(*to3857(p[0], p[1])) + [p[2]] for p in pts],
-}
+    image, extent = fetch_basemap_image(
+        min(x_coords) - margin_x, min(y_coords) - margin_y,
+        max(x_coords) + margin_x, max(y_coords) + margin_y,
+        zoom=WIDE_ZOOM_LEVEL,
+    )
+    plt.imsave(OUT_DIR / "asker_basemap_wide.png", image)
 
-# ---- ZOOM (comparables neighbourhood) ----
-# Tight 16:9 box around the cluster (target + every comp + the outlier) so the
-# dots fill the frame with only modest padding. The box is the cluster bbox
-# padded by `margin`, then expanded on the binding axis to a 16:9 aspect so the
-# basemap matches the manim frame and is not stretched. Wrapped in a function so
-# we can also produce a WIDER variant (larger margin) for Part 5's map beat,
-# where the surrounding streets/footprints must be visible for context. Part 4
-# keeps the tight zoom.
-ZOOM_AR = MAXW / MAXH        # target aspect (16:9-ish, == wide view)
+    to_frame_coords, frame_width, frame_height = compute_frame_layout(extent)
+    return {
+        "image": "asker_basemap_wide.png",
+        "width": frame_width,
+        "height": frame_height,
+        "points": [to_frame_coords(*to_web_mercator(point[0], point[1])) + [point[2]] for point in points],
+    }
 
 
-def build_zoom(cl, margin, out_png, zoom_level=17):
+def build_zoom_layout(cluster: dict, margin_fraction: float, out_png_name: str, zoom_level: int) -> tuple:
     """Fetch a cropped 16:9 street basemap around the cluster and return
-    (block_dict, png_name). `margin` is the fractional padding around the
-    outermost dot; a larger margin zooms OUT (more surrounding context)."""
-    grp = [cl["target"]] + cl["comps"] + [cl["outlier"]]
-    gx, gy = zip(*[to3857(p[0], p[1]) for p in grp])
-    ccx, ccy = (min(gx) + max(gx)) / 2, (min(gy) + max(gy)) / 2
-    half_x = max((max(gx) - min(gx)) / 2, 1.0) * (1 + margin)
-    half_y = max((max(gy) - min(gy)) / 2, 1.0) * (1 + margin)
-    # expand the binding axis so half_x / half_y == ZOOM_AR (no stretch)
-    if half_x / half_y < ZOOM_AR:
-        half_x = half_y * ZOOM_AR
+    (layout_block, (frame_width, frame_height)). `margin_fraction` is the
+    fractional padding around the outermost dot; a larger margin zooms OUT
+    (more surrounding context)."""
+    cluster_points = [cluster["target"]] + cluster["comps"] + [cluster["outlier"]]
+    cluster_x, cluster_y = zip(*[to_web_mercator(point[0], point[1]) for point in cluster_points])
+    center_x, center_y = (min(cluster_x) + max(cluster_x)) / 2, (min(cluster_y) + max(cluster_y)) / 2
+    half_width = max((max(cluster_x) - min(cluster_x)) / 2, 1.0) * (1 + margin_fraction)
+    half_height = max((max(cluster_y) - min(cluster_y)) / 2, 1.0) * (1 + margin_fraction)
+    # Expand the binding axis so half_width / half_height == ZOOM_ASPECT_RATIO (no stretch).
+    if half_width / half_height < ZOOM_ASPECT_RATIO:
+        half_width = half_height * ZOOM_ASPECT_RATIO
     else:
-        half_y = half_x / ZOOM_AR
-    req_w, req_e = ccx - half_x, ccx + half_x
-    req_s, req_n = ccy - half_y, ccy + half_y
-    # bounds2img snaps out to whole tiles → larger (non-16:9) extent; crop the
+        half_height = half_width / ZOOM_ASPECT_RATIO
+    request_west, request_east = center_x - half_width, center_x + half_width
+    request_south, request_north = center_y - half_height, center_y + half_height
+
+    # bounds2img snaps out to whole tiles -> larger (non-16:9) extent; crop the
     # fetched image + extent back to exactly the requested 16:9 box so the dots
     # fill the frame and the basemap keeps the frame's aspect ratio.
-    img_z, ext_z = fetch(req_w, req_s, req_e, req_n, zoom=zoom_level)
-    fW, fE, fS, fN = ext_z
-    rows, cols = img_z.shape[:2]
-    c0 = max(0, int(round((req_w - fW) / (fE - fW) * cols)))
-    c1 = min(cols, int(round((req_e - fW) / (fE - fW) * cols)))
-    r0 = max(0, int(round((fN - req_n) / (fN - fS) * rows)))   # top edge = N
-    r1 = min(rows, int(round((fN - req_s) / (fN - fS) * rows)))  # bottom edge = S
-    img_z = img_z[r0:r1, c0:c1]
-    ext_z = (req_w, req_e, req_s, req_n)
-    plt.imsave(D / out_png, img_z)
-    proj_z, wz, hz = layout(ext_z)
-    block = {
-        "image": out_png, "width": wz, "height": hz,
-        "target": proj_z(*to3857(*cl["target"][:2])) + [cl["target"][2]],
-        "comps": [proj_z(*to3857(c[0], c[1])) + [c[2]] for c in cl["comps"]],
-        "outlier": proj_z(*to3857(*cl["outlier"][:2])) + [cl["outlier"][2]],
-        "neighbourhood_median": cl["neighbourhood_median"],
-        "outlier_pct_above": cl["outlier_pct_above"],
+    image, extent = fetch_basemap_image(request_west, request_south, request_east, request_north, zoom=zoom_level)
+    fetched_west, fetched_east, fetched_south, fetched_north = extent
+    n_rows, n_cols = image.shape[:2]
+    col_start = max(0, int(round((request_west - fetched_west) / (fetched_east - fetched_west) * n_cols)))
+    col_end = min(n_cols, int(round((request_east - fetched_west) / (fetched_east - fetched_west) * n_cols)))
+    row_start = max(0, int(round((fetched_north - request_north) / (fetched_north - fetched_south) * n_rows)))  # top = N
+    row_end = min(n_rows, int(round((fetched_north - request_south) / (fetched_north - fetched_south) * n_rows)))  # bottom = S
+    image = image[row_start:row_end, col_start:col_end]
+    extent = (request_west, request_east, request_south, request_north)
+
+    plt.imsave(OUT_DIR / out_png_name, image)
+    to_frame_coords, frame_width, frame_height = compute_frame_layout(extent)
+    layout_block = {
+        "image": out_png_name,
+        "width": frame_width,
+        "height": frame_height,
+        "target": to_frame_coords(*to_web_mercator(*cluster["target"][:2])) + [cluster["target"][2]],
+        "comps": [to_frame_coords(*to_web_mercator(comp[0], comp[1])) + [comp[2]] for comp in cluster["comps"]],
+        "outlier": to_frame_coords(*to_web_mercator(*cluster["outlier"][:2])) + [cluster["outlier"][2]],
+        "neighbourhood_median": cluster["neighbourhood_median"],
+        "outlier_pct_above": cluster["outlier_pct_above"],
     }
-    return block, (wz, hz)
+    return layout_block, (frame_width, frame_height)
 
 
-# tight zoom (Part 4 comparables, unchanged framing): ~15 % padding.
-zoom, (wz, hz) = build_zoom(cl, 0.15, "asker_basemap_zoom.png", zoom_level=17)
-# wider zoom (Part 5 map beat): much more padding so the surrounding streets and
-# building footprints around the cluster + outlier stay visible for context.
-zoom_wide, (wzw, hzw) = build_zoom(cl, 1.10, "asker_basemap_zoom_wide.png",
-                                   zoom_level=18)
+def main() -> None:
+    points = json.loads((OUT_DIR / "avm_points.json").read_text())["points"]
+    cluster = json.loads((OUT_DIR / "avm_cluster.json").read_text())
 
-(D / "avm_layout.json").write_text(json.dumps(
-    {"wide": wide, "zoom": zoom, "zoom_wide": zoom_wide}, ensure_ascii=False))
+    wide_layout = build_wide_layout(points)
+    tight_zoom, (tight_width, tight_height) = build_zoom_layout(
+        cluster, TIGHT_ZOOM_MARGIN_FRACTION, "asker_basemap_zoom.png", TIGHT_ZOOM_LEVEL
+    )
+    wide_zoom, (wide_zoom_width, wide_zoom_height) = build_zoom_layout(
+        cluster, WIDE_CONTEXT_MARGIN_FRACTION, "asker_basemap_zoom_wide.png", WIDE_CONTEXT_ZOOM_LEVEL
+    )
 
-print("wide:", ww, "x", hw, "| points", len(wide["points"]),
-      "| x-range", round(min(p[0] for p in wide["points"]), 2), round(max(p[0] for p in wide["points"]), 2))
-print("zoom:", wz, "x", hz, "| target", zoom["target"], "| outlier", zoom["outlier"])
-print("zoom_wide:", wzw, "x", hzw, "| target", zoom_wide["target"],
-      "| outlier", zoom_wide["outlier"],
-      "| comps x-range",
-      round(min(c[0] for c in zoom_wide["comps"]), 2),
-      round(max(c[0] for c in zoom_wide["comps"]), 2))
-print("PNGs:", [p.name for p in D.glob("asker_basemap_*.png")])
+    (OUT_DIR / "avm_layout.json").write_text(json.dumps(
+        {"wide": wide_layout, "zoom": tight_zoom, "zoom_wide": wide_zoom}, ensure_ascii=False
+    ))
+
+    print("wide:", wide_layout["width"], "x", wide_layout["height"], "| points", len(wide_layout["points"]),
+          "| x-range", round(min(p[0] for p in wide_layout["points"]), 2),
+          round(max(p[0] for p in wide_layout["points"]), 2))
+    print("zoom:", tight_width, "x", tight_height, "| target", tight_zoom["target"], "| outlier", tight_zoom["outlier"])
+    print("zoom_wide:", wide_zoom_width, "x", wide_zoom_height, "| target", wide_zoom["target"],
+          "| outlier", wide_zoom["outlier"],
+          "| comps x-range",
+          round(min(c[0] for c in wide_zoom["comps"]), 2),
+          round(max(c[0] for c in wide_zoom["comps"]), 2))
+    print("PNGs:", [p.name for p in OUT_DIR.glob("asker_basemap_*.png")])
+
+
+if __name__ == "__main__":
+    main()
