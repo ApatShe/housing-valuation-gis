@@ -6,16 +6,22 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _data import load_sales, OUT
 
-g = load_sales().to_crs(4326)
-m = g.explore(
-    column="price_mnok",
-    scheme="quantiles", k=7, cmap="viridis", legend=True,
-    tiles="CartoDB positron",
-    marker_kwds={"radius": 4, "fillOpacity": 0.7},
-    style_kwds={"stroke": False},
-    tooltip=["bygningstype", "sale_year", "price_mnok", "bra_bolig"],
-    name="Asker residential sales",
-)
-out = OUT / "01_explore_price.html"
-m.save(str(out))
-print(f"wrote {out} | {len(g)} sales")
+
+def main() -> None:
+    sales = load_sales().to_crs(4326)
+    choropleth_map = sales.explore(
+        column="price_mnok",
+        scheme="quantiles", k=7, cmap="viridis", legend=True,
+        tiles="CartoDB positron",
+        marker_kwds={"radius": 4, "fillOpacity": 0.7},
+        style_kwds={"stroke": False},
+        tooltip=["bygningstype", "sale_year", "price_mnok", "bra_bolig"],
+        name="Asker residential sales",
+    )
+    out_path = OUT / "01_explore_price.html"
+    choropleth_map.save(str(out_path))
+    print(f"wrote {out_path} | {len(sales)} sales")
+
+
+if __name__ == "__main__":
+    main()
