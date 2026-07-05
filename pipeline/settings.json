@@ -1,0 +1,211 @@
+{
+  "locality": {
+    "name": "Asker",
+    "county": "Asker",
+    "state": "Viken",
+    "slug": "no-asker",
+    "units": "metric",
+    "center": {
+      "latitude": 59.833,
+      "longitude": 10.440
+    }
+  },
+
+  "data": {
+    "load": {
+      "geo_parcels": {
+        "filename": "asker.parquet",
+        "geometry": false,
+        "load": {
+          "key": "key",
+          "key_sale": "key_sale",
+          "address": "address",
+
+          "sale_price": ["sale_price", "Float64"],
+          "sale_date": ["sale_date", "datetime", "%Y-%m-%d"],
+          "valid_sale": "valid_sale",
+          "vacant_sale": "vacant_sale",
+
+          "bldg_area_finished_sqm": ["bldg_area_finished_sqm", "Float64"],
+          "land_area_sqm": ["land_area_sqm", "Float64"],
+          "bldg_stories": ["bldg_stories", "Float64"],
+          "bldg_units": ["bldg_units", "Float64"],
+          "bldg_type": "bldg_type",
+          "bldg_type_kode": ["bldg_type_kode", "Int64"],
+          "bldg_year_built": ["bldg_year_built", "Float64"]
+        },
+        "dupes": {
+          "allow": true
+        }
+      }
+    },
+
+    "process": {
+      "merge": {
+        "universe": [
+          { "id": "geo_parcels", "dupes": { "subset": ["key"], "sort_by": ["key", "asc"], "drop": true } }
+        ],
+        "sales": [
+          { "id": "geo_parcels", "dupes": { "allow": true } }
+        ]
+      },
+
+      "fill": {
+        "zero": ["bldg_area_finished_sqm", "bldg_age_years", "bldg_year_built"],
+        "zero_vacant": ["land_area_sqm"]
+      },
+
+      "time_adjustment": {
+        "period": "Q"
+      },
+
+      "enrich": {
+        "basic": {
+          "enabled": true,
+          "latlon": true,
+          "area": true,
+          "shape": false,
+          "polar": true
+        },
+
+        "spatial_lag": {
+          "sale_price": 5,
+          "model_groups": {
+            "residential": {
+              "sample_from": ["residential"]
+            }
+          }
+        },
+
+        "distances": {
+          "enabled": true,
+          "parks": { "enabled": true, "osm": true },
+          "water_bodies": { "enabled": true, "osm": true },
+          "transportation": { "enabled": true, "osm": true }
+        }
+      }
+    }
+  },
+
+  "modeling": {
+    "metadata": {
+      "valuation_date": "2025-01-01",
+      "use_sales_from": 2010,
+      "test_sales_from": 2022,
+      "modeler": "Patrick Sheehan",
+      "modeler_nick": "PS",
+      "seed": 42
+    },
+
+    "instructions": {
+      "main": {
+        "run": ["mra", "lightgbm"],
+        "ensemble": { "type": "median", "models": ["mra", "lightgbm"] }
+      }
+    },
+
+    "model_groups": {
+      "residential": {
+        "name": "Residential buildings",
+        "filter": ["isin", "bldg_type_kode", [111, 112, 121, 122, 131, 133, 136, 141, 142, 143, 144, 145, 146]]
+      }
+    },
+
+    "models": {
+      "main": {
+        "default": {
+          "ind_vars": [
+            "bldg_area_finished_sqm",
+            "land_area_sqm",
+            "bldg_stories",
+            "bldg_units",
+            "bldg_age_years",
+            "bldg_type",
+            "latitude_norm",
+            "longitude_norm",
+            "polar_radius",
+            "dist_to_osm_parks",
+            "dist_to_osm_water_bodies",
+            "dist_to_osm_transportation",
+            "spatial_lag_sale_price_time_adj"
+          ],
+          "interactions": { "default": true }
+        }
+      }
+    }
+  },
+
+  "analysis": {
+    "ratio_study": {
+      "look_back_years": 3,
+      "breakdowns": [
+        { "by": "sale_price", "quantiles": 5 },
+        { "by": "bldg_area_finished_sqm", "quantiles": 5 }
+      ]
+    },
+
+    "sales_scrutiny": {
+      "location": "residential",
+      "fields_categorical_improved": ["bldg_type"],
+      "fields_numeric": ["bldg_area_finished_sqm", "bldg_stories"]
+    },
+
+    "horizontal_equity": {
+      "location": "residential",
+      "fields_categorical": ["bldg_type"],
+      "fields_numeric": [
+        "land_area_sqm",
+        "bldg_area_finished_sqm",
+        "bldg_stories"
+      ]
+    },
+
+    "report": {
+      "formats": ["html", "md"]
+    }
+  },
+
+  "field_classification": {
+    "important": {
+      "fields": {
+        "impr_category": "bldg_type"
+      },
+      "locations": []
+    },
+
+    "+impr": {
+      "+categorical": ["bldg_type"],
+      "+numeric": [
+        "bldg_area_finished_sqm",
+        "bldg_stories",
+        "bldg_units",
+        "bldg_age_years",
+        "bldg_year_built"
+      ]
+    },
+
+    "+land": {
+      "+numeric": ["land_area_sqm"]
+    },
+
+    "+other": {
+      "+categorical": [
+        "eiendomomsetningstype",
+        "bygningstatus"
+      ]
+    }
+  },
+
+  "ref": {
+    "dupes_universe": {
+      "subset": ["key"],
+      "sort_by": ["key", "asc"],
+      "drop": true
+    },
+    "dupes_sales": {
+      "subset": ["key_sale"],
+      "sort_by": ["key_sale", "asc"],
+      "drop": true
+    }
+  }
+}
