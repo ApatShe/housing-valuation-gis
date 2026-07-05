@@ -199,11 +199,11 @@ def parse_pages():
                 poly_area = 0.0
                 if omrade is not None:
                     rings = _poslist_to_rings(omrade)
-                    ext = [c for kind, c in rings if kind == "exterior"]
-                    holes = [c for kind, c in rings if kind == "interior"]
-                    for e in ext:
-                        if len(e) >= 4:
-                            poly = Polygon(e, holes if len(ext) == 1 else [])
+                    exterior_rings = [coords for kind, coords in rings if kind == "exterior"]
+                    interior_rings = [coords for kind, coords in rings if kind == "interior"]
+                    for exterior in exterior_rings:
+                        if len(exterior) >= 4:
+                            poly = Polygon(exterior, interior_rings if len(exterior_rings) == 1 else [])
                             poly_area += abs(poly.area)
                 area_sqm = poly_area if poly_area > 0 else None
 
@@ -211,24 +211,24 @@ def parse_pages():
             shared = (shared_node is not None and shared_node.text == "true")
 
             # --- distinct matrikkelnummer (gnr, bnr, festenr); ignore seksjon ---
-            matrikkel = set()
-            for me in teig.iter(f"{{{NS['app']}}}Matrikkelenhet"):
-                g = me.find(f"{{{NS['app']}}}gardsnummer")
-                b = me.find(f"{{{NS['app']}}}bruksnummer")
-                f = me.find(f"{{{NS['app']}}}festenummer")
-                if g is None or b is None or g.text is None or b.text is None:
+            matrikkel_numbers = set()
+            for matrikkelenhet in teig.iter(f"{{{NS['app']}}}Matrikkelenhet"):
+                gardsnr_node = matrikkelenhet.find(f"{{{NS['app']}}}gardsnummer")
+                bruksnr_node = matrikkelenhet.find(f"{{{NS['app']}}}bruksnummer")
+                festenr_node = matrikkelenhet.find(f"{{{NS['app']}}}festenummer")
+                if gardsnr_node is None or bruksnr_node is None or gardsnr_node.text is None or bruksnr_node.text is None:
                     continue
-                gnr = int(g.text)
-                bnr = int(b.text)
-                fnr = int(f.text) if (f is not None and f.text) else 0
-                matrikkel.add((gnr, bnr, fnr))
+                gnr = int(gardsnr_node.text)
+                bnr = int(bruksnr_node.text)
+                fnr = int(festenr_node.text) if (festenr_node is not None and festenr_node.text) else 0
+                matrikkel_numbers.add((gnr, bnr, fnr))
 
             records.append(
                 {
                     "teig_id": teig_id,
                     "area_sqm": area_sqm,
                     "shared": shared,
-                    "matrikkel": sorted(matrikkel),
+                    "matrikkel": sorted(matrikkel_numbers),
                 }
             )
     return records
@@ -240,22 +240,22 @@ def aggregate(records) -> pd.DataFrame:
     Shared teiger (>1 distinct matrikkelnummer) split area equally and set a flag.
     """
     rows = []
-    for rec in records:
-        mk = rec["matrikkel"]
-        area = rec["area_sqm"]
-        if area is None or not mk:
+    for record in records:
+        matrikkel_numbers = record["matrikkel"]
+        area = record["area_sqm"]
+        if area is None or not matrikkel_numbers:
             continue
-        n = len(mk)
-        share = area / n
-        is_shared = rec["shared"] or n > 1
-        for (gnr, bnr, fnr) in mk:
+        owner_count = len(matrikkel_numbers)
+        share = area / owner_count
+        is_shared = record["shared"] or owner_count > 1
+        for (gnr, bnr, fnr) in matrikkel_numbers:
             rows.append(
                 {
                     "gardsnr": gnr,
                     "bruksnr": bnr,
                     "festenr": fnr,
                     "teig_area_attrib": share,
-                    "teig_id": rec["teig_id"],
+                    "teig_id": record["teig_id"],
                     "shared_teig": is_shared,
                 }
             )

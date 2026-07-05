@@ -57,22 +57,22 @@ def stage_assemble() -> None:
     dataframes = from_checkpoint(
         "1-assemble-01-load_dataframes",
         load_dataframes,
-        {"settings": load_settings(), "verbose": VERBOSE},
+        {"settings": settings, "verbose": VERBOSE},
     )
 
     sup = from_checkpoint(
         "1-assemble-02-process_data",
         process_dataframes,
-        {"dataframes": dataframes, "settings": load_settings(), "verbose": VERBOSE},
+        {"dataframes": dataframes, "settings": settings, "verbose": VERBOSE},
     )
 
     sup = from_checkpoint(
         "1-assemble-04-tag_modeling_groups",
         tag_model_groups_sup,
-        {"sup": sup, "settings": load_settings(), "verbose": VERBOSE},
+        {"sup": sup, "settings": settings, "verbose": VERBOSE},
     )
 
-    examine_sup(sup, load_settings())
+    examine_sup(sup, settings)
 
     write_notebook_output_sup(sup, "1-assemble", parquet=True, gpkg=False, shp=False)
 
@@ -89,7 +89,7 @@ def stage_clean() -> None:
 
     sup = read_pickle("out/1-assemble-sup")
 
-    sup = fill_unknown_values_sup(sup, load_settings())
+    sup = fill_unknown_values_sup(sup, settings)
 
     sup = from_checkpoint(
         "2-clean-00-horizontal-equity",
@@ -106,7 +106,7 @@ def stage_clean() -> None:
     sup = from_checkpoint(
         "2-clean-01-process_sales",
         process_sales,
-        {"sup": sup, "settings": load_settings(), "verbose": VERBOSE},
+        {"sup": sup, "settings": settings, "verbose": VERBOSE},
     )
 
     sup = from_checkpoint(
@@ -114,14 +114,14 @@ def stage_clean() -> None:
         run_sales_scrutiny,
         {
             "sup": sup,
-            "settings": load_settings(),
+            "settings": settings,
             "drop_cluster_outliers": True,
             "drop_heuristic_outliers": True,
             "verbose": VERBOSE,
         },
     )
 
-    examine_sup(sup, load_settings())
+    examine_sup(sup, settings)
 
     write_notebook_output_sup(sup, "2-clean")
 
@@ -135,17 +135,17 @@ def stage_model() -> None:
 
     sup = load_cleaned_data_for_modeling(settings)
 
-    write_canonical_splits(sup, load_settings(), verbose=VERBOSE)
+    write_canonical_splits(sup, settings, verbose=VERBOSE)
 
     sup = from_checkpoint(
         "3-model-00-enrich-spatial-lag",
         enrich_sup_spatial_lag,
-        {"sup": sup, "settings": load_settings(), "verbose": VERBOSE},
+        {"sup": sup, "settings": settings, "verbose": VERBOSE},
     )
 
     try_models(
         sup=sup,
-        settings=load_settings(),
+        settings=settings,
         save_params=True,
         verbose=VERBOSE,
         run_main=True,
@@ -160,7 +160,7 @@ def stage_model() -> None:
         finalize_models,
         {
             "sup": sup,
-            "settings": load_settings(),
+            "settings": settings,
             "save_params": True,
             "use_saved_params": True,
             "verbose": VERBOSE,
@@ -170,7 +170,7 @@ def stage_model() -> None:
         },
     )
 
-    run_and_write_ratio_study_breakdowns(load_settings())
+    run_and_write_ratio_study_breakdowns(settings)
 
 
 def main() -> None:
