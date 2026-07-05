@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Raw/derived data is intentionally not redistributed here — see the
+# "Data & licensing" section of the README. Keep the tree code-only.
+*.csv
+*.parquet
+*.geojson
+/data/
+/out/
+/cache/
+/teig_raw/
+/outputs/
